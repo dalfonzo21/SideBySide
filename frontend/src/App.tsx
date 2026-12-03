@@ -6,7 +6,15 @@ import { STICKER_ICONS, getStickerIcon } from "./stickers";
 export type FramePreset = "classic" | "film" | "pastel" | "sky" | "kraft" | "check" | "grid";
 export type BorderPreset = "clean" | "thin" | "double" | "dashed" | "bold";
 
-const API_URL = import.meta.env.VITE_API_URL || "http://localhost:8080";
+const rawApiUrl = (import.meta.env.VITE_API_URL || "http://localhost:8080")
+  .trim()
+  .replace(/\/+$/, "");
+const API_URL =
+  typeof window !== "undefined" &&
+  window.location.protocol === "https:" &&
+  rawApiUrl.startsWith("http://")
+    ? "https://" + rawApiUrl.slice("http://".length)
+    : rawApiUrl;
 
 interface PhotoSlot {
   side: "left" | "right";
