@@ -21,12 +21,12 @@ function buildRtcConfig(): RTCConfiguration {
     { urls: "stun:stun.cloudflare.com:3478" },
   ];
 
-  const turnUrl = import.meta.env.VITE_TURN_URL?.trim();
+  const turnUrl = import.meta.env.TURN_URL?.trim();
   if (turnUrl) {
     iceServers.push({
       urls: turnUrl,
-      username: import.meta.env.VITE_TURN_USERNAME?.trim() || undefined,
-      credential: import.meta.env.VITE_TURN_CREDENTIAL?.trim() || undefined,
+      username: import.meta.env.TURN_USERNAME?.trim() || undefined,
+      credential: import.meta.env.TURN_CREDENTIAL?.trim() || undefined,
     });
   }
 
@@ -244,7 +244,11 @@ export function useLiveRoom<TSession>({
             const pc = pcRef.current;
             if (msg.candidate) {
               if (pc && pc.remoteDescription) {
-                await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+                try {
+                  await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+                } catch {
+                  // Ignora candidatos ICE obsoletos (Unknown ufrag) tras reiniciar la conexión
+                }
               } else {
                 pendingIceRef.current.push(msg.candidate);
               }
