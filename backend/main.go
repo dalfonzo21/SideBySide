@@ -14,7 +14,7 @@ import (
 )
 
 type PhotoSlot struct {
-	Side     string `json:"side"` // "left" o "right"
+	Side     string `json:"side"`  // "left" o "right"
 	Index    int    `json:"index"` // 0 a 3
 	Filename string `json:"filename"`
 }
@@ -41,6 +41,17 @@ func enableCORS(w http.ResponseWriter) {
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	w.Header().Set("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
 	w.Header().Set("Access-Control-Allow-Headers", "Content-Type")
+}
+
+func withCORS(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		enableCORS(w)
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func main() {
@@ -169,5 +180,5 @@ func main() {
 	})
 
 	log.Println("SideBySide backend corriendo en http://localhost:8080")
-	log.Fatal(http.ListenAndServe(":8080", mux))
+	log.Fatal(http.ListenAndServe(":8080", withCORS(mux)))
 }
