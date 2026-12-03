@@ -1,0 +1,16 @@
+# Binarios y builds
+backend/sidebyside.exe
+backend/sidebyside
+frontend/dist/
+frontend/node_modules/
+
+# Datos locales de sesiones y fotos
+backend/uploads/*
+!backend/uploads/.gitkeep
+backend/data/*
+!backend/data/.gitkeep
+
+# Variables de entorno
+.env
+frontend/.env
+frontend/.env.local

@@ -1,15 +1,31 @@
 import { useEffect, useRef, useState, useCallback } from "react";
 
-export type FilterPreset = "bw" | "vintage" | "vivid" | "none";
+export type FilterPreset =
+    | "none"
+    | "bw"
+    | "noir"
+    | "vintage"
+    | "warm"
+    | "cool"
+    | "vivid"
+    | "dreamy";
 
 export function getFilterCSS(filter: FilterPreset): string {
     switch (filter) {
         case "bw":
-            return "grayscale(100%) contrast(1.25) brightness(1.03)";
+            return "grayscale(100%) contrast(1.22) brightness(1.03)";
+        case "noir":
+            return "grayscale(100%) contrast(1.6) brightness(0.92)";
         case "vintage":
             return "sepia(45%) contrast(1.12) brightness(0.96) saturate(0.85)";
+        case "warm":
+            return "sepia(22%) saturate(1.25) brightness(1.04) contrast(1.05)";
+        case "cool":
+            return "hue-rotate(12deg) saturate(0.92) brightness(1.02) contrast(1.08)";
         case "vivid":
-            return "contrast(1.2) saturate(1.35) brightness(1.04)";
+            return "contrast(1.2) saturate(1.38) brightness(1.04)";
+        case "dreamy":
+            return "brightness(1.08) contrast(0.92) saturate(1.15) sepia(10%)";
         case "none":
         default:
             return "none";
@@ -22,12 +38,14 @@ export function useCamera() {
 
     const [error, setError] = useState<string | null>(null);
     const [isReady, setIsReady] = useState(false);
+    const [stream, setStream] = useState<MediaStream | null>(null);
 
     const stopCamera = useCallback(() => {
         if (streamRef.current) {
             streamRef.current.getTracks().forEach((track) => track.stop());
             streamRef.current = null;
         }
+        setStream(null);
         if (videoRef.current) {
             videoRef.current.srcObject = null;
         }
@@ -54,6 +72,7 @@ export function useCamera() {
             });
 
             streamRef.current = mediaStream;
+            setStream(mediaStream);
             const video = videoRef.current;
 
             if (!video) {
@@ -121,9 +140,27 @@ export function useCamera() {
                     return;
                 }
 
+                const targetAspect = 4 / 3;
+                const srcW = video.videoWidth;
+                const srcH = video.videoHeight;
+                const srcAspect = srcW / srcH;
+
+                let cropW = srcW;
+                let cropH = srcH;
+                let cropX = 0;
+                let cropY = 0;
+
+                if (srcAspect > targetAspect) {
+                    cropW = srcH * targetAspect;
+                    cropX = (srcW - cropW) / 2;
+                } else if (srcAspect < targetAspect) {
+                    cropH = srcW / targetAspect;
+                    cropY = (srcH - cropH) / 2;
+                }
+
                 const canvas = document.createElement("canvas");
-                canvas.width = video.videoWidth;
-                canvas.height = video.videoHeight;
+                canvas.width = 640;
+                canvas.height = 480;
 
                 const ctx = canvas.getContext("2d");
                 if (!ctx) {
@@ -137,7 +174,7 @@ export function useCamera() {
                     ctx.scale(-1, 1);
                 }
                 ctx.filter = getFilterCSS(filter);
-                ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
+                ctx.drawImage(video, cropX, cropY, cropW, cropH, 0, 0, canvas.width, canvas.height);
                 ctx.restore();
 
                 canvas.toBlob(
@@ -156,5 +193,5 @@ export function useCamera() {
         [isReady]
     );
 
-    return { videoRef, error, isReady, startCamera, stopCamera, capturePhotoBlob };
+    return { videoRef, stream, error, isReady, startCamera, stopCamera, capturePhotoBlob };
 }

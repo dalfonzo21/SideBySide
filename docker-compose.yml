@@ -1,0 +1,13 @@
+services:
+  backend:
+    build: ./backend
+    container_name: sidebyside-backend
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      - PORT=8080
+      - ALLOWED_ORIGIN=${ALLOWED_ORIGIN:-*}
+    volumes:
+      - ./backend/uploads:/app/uploads
+      - ./backend/data:/app/data
