@@ -100,7 +100,8 @@ export function App() {
   } | null>(null);
   const [photos, setPhotos] = useState<PhotoSlot[]>([]);
   const [side, setSide] = useState<"left" | "right">("left");
-  const [nextIndex, setNextIndex] = useState<number>(0);
+  const [nextIndex, setNextIndex] = useState<number | null>(0);
+  const [photoVersion, setPhotoVersion] = useState<number>(0);
   const [filter, setFilter] = useState<FilterPreset>("none");
   const [countdown, setCountdown] = useState<number | null>(null);
   const [statusMsg, setStatusMsg] = useState<string>("Preparando cabina...");
@@ -118,6 +119,7 @@ export function App() {
     setStripTitle(data.title || "");
     if (data.frame) setFrame(data.frame as FramePreset);
     setPhotos(Array.isArray(data.photos) ? data.photos : []);
+    setPhotoVersion((v) => v + 1);
     syncUrlSession(data.id);
   }, []);
 
@@ -245,8 +247,15 @@ export function App() {
         setNextIndex(targetIndex);
         await runCountdown(3);
         await captureAndUploadSlot(activeSessionId, side, targetIndex);
-        setStatusMsg(`Foto #${targetIndex + 1} guardada.`);
-        setNextIndex((targetIndex + 1) % 4);
+
+        if (targetIndex >= 3) {
+          setNextIndex(null);
+          stopCamera();
+          setStatusMsg("¡Listo! Completaste tus 4 fotos de la tira.");
+        } else {
+          setNextIndex(targetIndex + 1);
+          setStatusMsg(`Foto #${targetIndex + 1} guardada.`);
+        }
       } catch (err) {
         console.error(err);
         setStatusMsg("Ocurrió un error al tomar o guardar la foto.");
@@ -255,7 +264,7 @@ export function App() {
         setBusy(false);
       }
     },
-    [captureAndUploadSlot, createSession, isReady, sessionId, side]
+    [captureAndUploadSlot, createSession, isReady, sessionId, side, stopCamera]
   );
 
   const handleLiveCountdownEvent = useCallback(
@@ -584,6 +593,16 @@ export function App() {
   const leftCount = new Set(photos.filter((p) => p.side === "left").map((p) => p.index)).size;
   const rightCount = new Set(photos.filter((p) => p.side === "right").map((p) => p.index)).size;
 
+  const handleStartCamera = async () => {
+    if (nextIndex === null) {
+      const firstEmpty = [0, 1, 2, 3].find((i) => !latestBySlot.has(`${side}-${i}`));
+      setNextIndex(firstEmpty ?? 0);
+    }
+    await startCamera();
+  };
+
+  const activeSlot = nextIndex ?? 0;
+
   return (
     <div className="app-shell">
       <header className="topbar">
@@ -623,7 +642,7 @@ export function App() {
 
             <div className="two-col">
               {!isReady ? (
-                <button className="primary" onClick={startCamera} disabled={busy}>
+                <button className="primary" onClick={handleStartCamera} disabled={busy}>
                   Encender cámara
                 </button>
               ) : (
@@ -671,19 +690,23 @@ export function App() {
             <div className="action-stack">
               <button
                 className="stamp-btn"
-                onClick={() => takePhotoAtSlot(nextIndex)}
-                disabled={!isReady || busy}
+                onClick={() => takePhotoAtSlot(activeSlot)}
+                disabled={!isReady || busy || nextIndex === null}
               >
-                {countdown !== null ? `Capturando (${countdown})...` : `Tomar foto #${nextIndex + 1}`}
+                {countdown !== null
+                  ? `Capturando (${countdown})...`
+                  : nextIndex === null
+                  ? "Tira completa (elige # para repetir)"
+                  : `Tomar foto #${activeSlot + 1}`}
               </button>
 
               {peersCount >= 2 && (
                 <button
                   className="live-btn"
-                  onClick={() => triggerLiveCountdown(nextIndex, false)}
-                  disabled={!isReady || busy}
+                  onClick={() => triggerLiveCountdown(activeSlot, false)}
+                  disabled={!isReady || busy || nextIndex === null}
                 >
-                  Tomar juntos en vivo (#{nextIndex + 1})
+                  Tomar juntos en vivo (#{activeSlot + 1})
                 </button>
               )}
             </div>
@@ -856,7 +879,7 @@ export function App() {
 
             <div className="strip-rows">
               {[0, 1, 2, 3].map((row) => {
-                const isActiveRow = row === nextIndex;
+                const isActiveRow = nextIndex !== null && row === nextIndex;
                 return (
                   <div
                     key={row}
@@ -899,7 +922,7 @@ export function App() {
                                 <span className="cell-badge">Tú · #{row + 1}</span>
                               ) : match ? (
                                 <img
-                                  src={`${API_URL}${match.filename}?v=${photos.length}`}
+                                  src={`${API_URL}${match.filename}?v=${photoVersion}`}
                                   alt={`Foto ${cellSide} #${row + 1}`}
                                 />
                               ) : (
@@ -922,7 +945,7 @@ export function App() {
                             </>
                           ) : match ? (
                             <img
-                              src={`${API_URL}${match.filename}?v=${photos.length}`}
+                              src={`${API_URL}${match.filename}?v=${photoVersion}`}
                               alt={`Foto ${cellSide} #${row + 1}`}
                             />
                           ) : (
