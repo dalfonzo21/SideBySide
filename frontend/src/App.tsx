@@ -266,14 +266,15 @@ export function App() {
     [busy, takePhotoAtSlot]
   );
 
-  const { wsConnected, peersCount, remoteStream, triggerLiveCountdown } = useLiveRoom<SessionData>({
-    apiUrl: API_URL,
-    sessionId,
-    side,
-    localStream: stream,
-    onSessionUpdated: applySessionData,
-    onLiveCountdown: handleLiveCountdownEvent,
-  });
+  const { wsConnected, peersCount, remoteStream, iceFailed, triggerLiveCountdown } =
+    useLiveRoom<SessionData>({
+      apiUrl: API_URL,
+      sessionId,
+      side,
+      localStream: stream,
+      onSessionUpdated: applySessionData,
+      onLiveCountdown: handleLiveCountdownEvent,
+    });
 
   useEffect(() => {
     const video = remoteVideoRef.current;
@@ -614,6 +615,11 @@ export function App() {
             <span className="section-label">1. Cámara y lado</span>
             <p className="status-note">{statusMsg}</p>
             {camError && <p className="error-text">{camError}</p>}
+            {iceFailed && (
+              <p className="error-text">
+                La red bloqueó el video en vivo (falta servidor TURN), pero aún pueden tomar fotos juntos.
+              </p>
+            )}
 
             <div className="two-col">
               {!isReady ? (
@@ -875,13 +881,16 @@ export function App() {
                         >
                           {isLocalSlot ? (
                             <>
-                              {/* Siempre montado en el recuadro activo para que videoRef exista al encender cámara */}
+                              {/* Siempre montado y visible en layout para que video.play() funcione en móvil/Safari */}
                               <video
                                 ref={videoRef}
                                 playsInline
                                 muted
                                 style={{
-                                  display: isReady ? "block" : "none",
+                                  position: "absolute",
+                                  inset: 0,
+                                  opacity: isReady ? 1 : 0,
+                                  pointerEvents: "none",
                                   transform: "scaleX(-1)",
                                   filter: getFilterCSS(filter),
                                 }}

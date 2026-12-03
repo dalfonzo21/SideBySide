@@ -14,12 +14,24 @@ interface UseLiveRoomOptions<TSession> {
   onLiveCountdown: (event: LiveCountdownEvent) => void;
 }
 
-const RTC_CONFIG: RTCConfiguration = {
-  iceServers: [
+function buildRtcConfig(): RTCConfiguration {
+  const iceServers: RTCIceServer[] = [
     { urls: "stun:stun.l.google.com:19302" },
     { urls: "stun:stun1.l.google.com:19302" },
-  ],
-};
+    { urls: "stun:stun.cloudflare.com:3478" },
+  ];
+
+  const turnUrl = import.meta.env.VITE_TURN_URL?.trim();
+  if (turnUrl) {
+    iceServers.push({
+      urls: turnUrl,
+      username: import.meta.env.VITE_TURN_USERNAME?.trim() || undefined,
+      credential: import.meta.env.VITE_TURN_CREDENTIAL?.trim() || undefined,
+    });
+  }
+
+  return { iceServers };
+}
 
 function toWsUrl(apiUrl: string): string {
   if (apiUrl.startsWith("https://")) return "wss://" + apiUrl.slice("https://".length);
@@ -38,9 +50,12 @@ export function useLiveRoom<TSession>({
   const [wsConnected, setWsConnected] = useState(false);
   const [peersCount, setPeersCount] = useState(0);
   const [remoteStream, setRemoteStream] = useState<MediaStream | null>(null);
+  const [iceFailed, setIceFailed] = useState(false);
 
   const wsRef = useRef<WebSocket | null>(null);
   const pcRef = useRef<RTCPeerConnection | null>(null);
+  const videoTransceiverRef = useRef<RTCRtpTransceiver | null>(null);
+  const pendingIceRef = useRef<RTCIceCandidateInit[]>([]);
   const localStreamRef = useRef<MediaStream | null>(localStream);
   const onSessionUpdatedRef = useRef(onSessionUpdated);
   const onLiveCountdownRef = useRef(onLiveCountdown);
@@ -54,74 +69,103 @@ export function useLiveRoom<TSession>({
       pcRef.current.close();
       pcRef.current = null;
     }
+    videoTransceiverRef.current = null;
+    pendingIceRef.current = [];
     setRemoteStream(null);
+    setIceFailed(false);
   }, []);
 
-  const ensurePeerConnection = useCallback(() => {
-    if (pcRef.current) return pcRef.current;
+  const syncLocalVideoTrack = useCallback((pc: RTCPeerConnection) => {
+    const videoTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+    const transceiver = videoTransceiverRef.current;
+    if (transceiver) {
+      transceiver.sender.replaceTrack(videoTrack).catch(console.error);
+      return;
+    }
+    const existingSender = pc.getSenders().find((s) => s.track?.kind === "video" || !s.track);
+    if (existingSender) {
+      existingSender.replaceTrack(videoTrack).catch(console.error);
+    }
+  }, []);
 
-    const pc = new RTCPeerConnection(RTC_CONFIG);
+  const ensurePeerConnection = useCallback(
+    (createTransceiver: boolean) => {
+      if (pcRef.current) return pcRef.current;
 
-    if (localStreamRef.current) {
-      for (const track of localStreamRef.current.getTracks()) {
-        pc.addTrack(track, localStreamRef.current);
+      const pc = new RTCPeerConnection(buildRtcConfig());
+      setIceFailed(false);
+
+      if (createTransceiver) {
+        const transceiver = pc.addTransceiver("video", { direction: "sendrecv" });
+        videoTransceiverRef.current = transceiver;
+        const videoTrack = localStreamRef.current?.getVideoTracks()[0] || null;
+        if (videoTrack) {
+          transceiver.sender.replaceTrack(videoTrack).catch(console.error);
+        }
+      }
+
+      pc.ontrack = (event) => {
+        const stream = event.streams[0] || new MediaStream([event.track]);
+        setRemoteStream(stream);
+      };
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
+          wsRef.current.send(
+            JSON.stringify({
+              type: "webrtc_ice",
+              candidate: event.candidate,
+            })
+          );
+        }
+      };
+
+      pc.oniceconnectionstatechange = () => {
+        if (pc.iceConnectionState === "failed") {
+          setIceFailed(true);
+        } else if (pc.iceConnectionState === "connected" || pc.iceConnectionState === "completed") {
+          setIceFailed(false);
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+          setRemoteStream(null);
+        }
+      };
+
+      pcRef.current = pc;
+      return pc;
+    },
+    []
+  );
+
+  const flushPendingIce = useCallback(async (pc: RTCPeerConnection) => {
+    const queued = pendingIceRef.current.splice(0);
+    for (const candidate of queued) {
+      try {
+        await pc.addIceCandidate(new RTCIceCandidate(candidate));
+      } catch (err) {
+        console.error("Error agregando ICE candidate:", err);
       }
     }
-
-    pc.ontrack = (event) => {
-      const [stream] = event.streams;
-      if (stream) {
-        setRemoteStream(stream);
-      }
-    };
-
-    pc.onicecandidate = (event) => {
-      if (event.candidate && wsRef.current?.readyState === WebSocket.OPEN) {
-        wsRef.current.send(
-          JSON.stringify({
-            type: "webrtc_ice",
-            candidate: event.candidate,
-          })
-        );
-      }
-    };
-
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed" || pc.connectionState === "disconnected") {
-        setRemoteStream(null);
-      }
-    };
-
-    pcRef.current = pc;
-    return pc;
   }, []);
 
   const startOffer = useCallback(async () => {
     if (!wsRef.current || wsRef.current.readyState !== WebSocket.OPEN) return;
-    const pc = ensurePeerConnection();
-    const offer = await pc.createOffer({ offerToReceiveVideo: true, offerToReceiveAudio: false });
+    closePeerConnection();
+    const pc = ensurePeerConnection(true);
+    const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
     wsRef.current.send(JSON.stringify({ type: "webrtc_offer", sdp: offer }));
-  }, [ensurePeerConnection]);
+  }, [closePeerConnection, ensurePeerConnection]);
 
-  // Attach/replace local video tracks if camera starts after WS is already connected
+  // Reemplaza la pista de video sin renegociar SDP (evita error de mid en m-sections)
   useEffect(() => {
     const pc = pcRef.current;
-    if (!pc || !localStream) return;
-
-    const senders = pc.getSenders();
-    for (const track of localStream.getTracks()) {
-      const existing = senders.find((s) => s.track?.kind === track.kind);
-      if (existing) {
-        existing.replaceTrack(track);
-      } else {
-        pc.addTrack(track, localStream);
-      }
-    }
-    if (side === "left" && peersCount >= 2) {
-      startOffer().catch(console.error);
-    }
-  }, [localStream, peersCount, side, startOffer]);
+    if (!pc) return;
+    syncLocalVideoTrack(pc);
+  }, [localStream, syncLocalVideoTrack]);
 
   useEffect(() => {
     if (!sessionId) {
@@ -154,7 +198,7 @@ export function useLiveRoom<TSession>({
             setPeersCount(count);
             if (count < 2) {
               closePeerConnection();
-            } else if (side === "left" && localStreamRef.current) {
+            } else if (side === "left" && !pcRef.current) {
               startOffer().catch(console.error);
             }
             break;
@@ -173,8 +217,16 @@ export function useLiveRoom<TSession>({
             break;
           }
           case "webrtc_offer": {
-            const pc = ensurePeerConnection();
+            closePeerConnection();
+            const pc = ensurePeerConnection(false);
             await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+            const transceiver = pc.getTransceivers().find((t) => t.receiver.track?.kind === "video");
+            if (transceiver) {
+              transceiver.direction = "sendrecv";
+              videoTransceiverRef.current = transceiver;
+              syncLocalVideoTrack(pc);
+            }
+            await flushPendingIce(pc);
             const answer = await pc.createAnswer();
             await pc.setLocalDescription(answer);
             ws.send(JSON.stringify({ type: "webrtc_answer", sdp: answer }));
@@ -182,15 +234,20 @@ export function useLiveRoom<TSession>({
           }
           case "webrtc_answer": {
             const pc = pcRef.current;
-            if (pc && msg.sdp) {
+            if (pc && msg.sdp && pc.signalingState === "have-local-offer") {
               await pc.setRemoteDescription(new RTCSessionDescription(msg.sdp));
+              await flushPendingIce(pc);
             }
             break;
           }
           case "webrtc_ice": {
             const pc = pcRef.current;
-            if (pc && msg.candidate) {
-              await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+            if (msg.candidate) {
+              if (pc && pc.remoteDescription) {
+                await pc.addIceCandidate(new RTCIceCandidate(msg.candidate));
+              } else {
+                pendingIceRef.current.push(msg.candidate);
+              }
             }
             break;
           }
@@ -205,7 +262,16 @@ export function useLiveRoom<TSession>({
       wsRef.current = null;
       closePeerConnection();
     };
-  }, [apiUrl, sessionId, side, closePeerConnection, ensurePeerConnection, startOffer]);
+  }, [
+    apiUrl,
+    sessionId,
+    side,
+    closePeerConnection,
+    ensurePeerConnection,
+    flushPendingIce,
+    startOffer,
+    syncLocalVideoTrack,
+  ]);
 
   const triggerLiveCountdown = useCallback((index: number, burst: boolean) => {
     if (wsRef.current?.readyState !== WebSocket.OPEN) return false;
@@ -223,6 +289,7 @@ export function useLiveRoom<TSession>({
     wsConnected,
     peersCount,
     remoteStream,
+    iceFailed,
     triggerLiveCountdown,
   };
 }
